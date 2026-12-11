@@ -10,6 +10,12 @@ Per part number: official vendor source first, EOSL.ai as a fallback.
 import json, re, sys, io, datetime, urllib.request, urllib.error, os
 
 UA = "eox-collector/1.0 (+github actions)"
+
+# Journal du passage (repris dans eox.json pour signaler une source en échec)
+import builtins
+LOG = []
+def print(*a, **k):
+    LOG.append(" ".join(str(x) for x in a)); builtins.print(*a, **k)
 OUT = os.path.join(os.path.dirname(__file__), "eox.json")
 
 def get(url, timeout=90, binary=False):
@@ -413,13 +419,13 @@ def load_omada():
             from pypdf import PdfReader
         page = get(OMADA_URL, timeout=90)
         pdfs = [u for u in re.findall(r'href="(https://static\.tp-link\.com/[^"]+\.pdf)"', page)]
-        if not pdfs: print("  Omada : lien du PDF introuvable"); return refs
+        if not pdfs: print("  TP-Link Omada : lien du PDF introuvable"); return refs
     except Exception as e:
-        print(f"  Omada indisponible ({e})"); return refs
+        print(f"  TP-Link Omada indisponible ({e})"); return refs
     best = {}
     for u in pdfs[:2]:
         try: data = get(u.replace(" ", "%20"), timeout=120, binary=True)
-        except Exception as e: print(f"  Omada PDF : {e}"); continue
+        except Exception as e: print(f"  TP-Link Omada indisponible (PDF : {e})"); continue
         txt = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
         txt = re.sub(r"-\n", "-", txt)
         for m in re.finditer(r"^([A-Z][A-Za-z0-9+/().-]{2,40})\s+(\d+\.\d+)\s+(EU|UN|US|IN|UK|JP|AU|CA|BR|TW|KR|RU|SG)\s+(.+?)\s+(\d{1,2}/\d{1,2}/\d{4})\s+(\d{1,2}/\d{1,2}/\d{4})\s*$", txt, re.M):
@@ -480,7 +486,7 @@ def main():
     for r in refs.values(): by_src[r["src"]] = by_src.get(r["src"], 0) + 1
     out = {
         "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "counts": counts, "by_source": by_src, "os": osd, "refs": refs,
+        "counts": counts, "by_source": by_src, "log": LOG[-80:], "os": osd, "refs": refs,
     }
     json.dump(out, open(OUT, "w"), ensure_ascii=False, separators=(",", ":"))
     sz = os.path.getsize(OUT) / 1e6
