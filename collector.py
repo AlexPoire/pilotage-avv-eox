@@ -37,7 +37,7 @@ def parse_us_date(s):
     return f"{int(m.group(3)):04d}-{mo:02d}-{int(m.group(2)):02d}"
 
 def blank():
-    return {"v": "", "f": "", "eos": "", "eol": "", "lsed": "", "sw": "", "repl": [], "url": "", "src": ""}
+    return {"v": "", "f": "", "eos": "", "eol": "", "sec": "", "lsed": "", "sw": "", "repl": [], "url": "", "src": ""}
 
 # ---------- EOSL.ai : socle (ou base figee + journal apres le 31/01/2027) ----------
 def load_eosl():
@@ -52,6 +52,7 @@ def load_eosl():
             r["v"] = x.get("v", ""); r["f"] = x.get("f", "")
             r["eos"] = okdate(x.get("eosd") or x.get("eos"))
             r["eol"] = okdate(x.get("eold") or x.get("eol"))
+            r["sec"] = okdate(x.get("secd") or x.get("sec"))
             r["repl"] = [z for z in (x.get("r") or []) if z]
             r["url"] = x.get("src", ""); r["src"] = "eosl"
             refs[k] = r; n += 1
@@ -234,16 +235,226 @@ def load_extreme():
     print(f"  -> {len(refs)} references")
     return refs
 
+# ---------- Systemes d'exploitation / logiciels : endoflife.date ----------
+OS_PRODUCTS = [
+    ("fortios", "Fortinet"), ("panos", "Palo Alto Networks"), ("pangp", "Palo Alto Networks"),
+    ("cisco-ios-xe", "Cisco"), ("big-ip", "F5"), ("sns-firmware", "Stormshield"), ("sns-smc", "Stormshield"),
+    ("esxi", "VMware"), ("vcenter", "VMware"), ("windows-server", "Microsoft"), ("nutanix-aos", "Nutanix"),
+    ("veeam-backup-and-replication", "Veeam"), ("citrix-vad", "Citrix"), ("routeros", "MikroTik"),
+    ("proxmox-ve", "Proxmox"), ("opnsense", "OPNsense"),
+]
+def load_os():
+    out = {}
+    for prod, vendor in OS_PRODUCTS:
+        try:
+            d = json.loads(get(f"https://endoflife.date/api/v1/products/{prod}", timeout=60))
+        except Exception as e:
+            print(f"  {prod} indisponible ({e})"); continue
+        res = d.get("result") or d
+        rel = []
+        for x in res.get("releases", []):
+            lt = x.get("latest") or {}
+            rel.append({"v": str(x.get("name", "")), "l": str(x.get("label") or x.get("name", "")),
+                        "rd": okdate(x.get("releaseDate") or ""), "eoas": okdate(x.get("eoasFrom") or ""),
+                        "eol": okdate(x.get("eolFrom") or ""), "eoes": okdate(x.get("eoesFrom") or ""),
+                        "lts": bool(x.get("isLts")), "last": str(lt.get("name") or ""), "ld": okdate(lt.get("date") or "")})
+        out[prod] = {"label": res.get("label") or prod, "vendor": vendor, "url": f"https://endoflife.date/{prod}", "rel": rel}
+    print(f"  -> {len(out)} produits")
+    return out
+
+# ---------- Dates en toutes lettres (FR / EN) : "Août 2021", "Oct-2011", "19-Sep-2023", "01 Dec 2019", "March 31, 2026", "10/30/2026" ----------
+MOIS = {"jan": 1, "janv": 1, "janvier": 1, "january": 1, "fev": 2, "fév": 2, "fevr": 2, "févr": 2, "fevrier": 2, "février": 2, "feb": 2, "february": 2,
+        "mar": 3, "mars": 3, "march": 3, "avr": 4, "avril": 4, "apr": 4, "april": 4, "mai": 5, "may": 5, "juin": 6, "jun": 6, "june": 6,
+        "juil": 7, "juillet": 7, "jul": 7, "july": 7, "aout": 8, "août": 8, "aug": 8, "august": 8, "sep": 9, "sept": 9, "septembre": 9, "september": 9,
+        "oct": 10, "octobre": 10, "october": 10, "nov": 11, "novembre": 11, "november": 11, "dec": 12, "déc": 12, "decembre": 12, "décembre": 12, "december": 12}
+def last_day(y, m):
+    return (datetime.date(y + (m == 12), m % 12 + 1, 1) - datetime.timedelta(days=1)).day
+def any_date(t, mdy=True):
+    t = str(t or "").strip().lower().replace(".", "")
+    if not t or t in ("n/a", "na", "-", "–", "tbd", "tba"): return ""
+    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", t)
+    if m:
+        a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3)); mo, d = (a, b) if mdy else (b, a)
+        if mo > 12: mo, d = d, mo
+        return f"{y:04d}-{mo:02d}-{d:02d}"
+    m = re.search(r"(\d{1,2})[\s-]+([a-zéû]{3,9})[\s-]+(\d{2,4})", t)          # 19-Sep-2023 / 01 Dec 2019
+    if m and m.group(2) in MOIS:
+        y = int(m.group(3)); y += 2000 if y < 100 else 0
+        return f"{y:04d}-{MOIS[m.group(2)]:02d}-{int(m.group(1)):02d}"
+    m = re.search(r"([a-zéû]{3,9})[\s-]+(\d{1,2}),?\s+(\d{4})", t)              # March 31, 2026
+    if m and m.group(1) in MOIS:
+        return f"{int(m.group(3)):04d}-{MOIS[m.group(1)]:02d}-{int(m.group(2)):02d}"
+    m = re.search(r"([a-zéû]{3,9})[\s-]+(\d{2,4})\b", t)                        # Août 2021 / Oct-2011 / Aug-25
+    if m and m.group(1) in MOIS:
+        y = int(m.group(2)); y += 2000 if y < 100 else 0; mo = MOIS[m.group(1)]
+        return f"{y:04d}-{mo:02d}-{last_day(y, mo):02d}"
+    return ""
+
+def html_tables(h):
+    import html as H
+    cell = lambda x: " ".join(H.unescape(re.sub(r"<[^>]+>", " ", x)).split())
+    out = []
+    for t in re.findall(r"<table.*?</table>", h, re.S):
+        rows = []
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", t, re.S):
+            raw = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)
+            rows.append(([cell(x) for x in raw], raw))
+        out.append(rows)
+    return out
+
+# ---------- WatchGuard : page officielle End of Life Policy ----------
+WG_URL = "https://www.watchguard.com/wgrd-trust-center/end-of-life-policy"
+def load_watchguard():
+    refs = {}
+    try: h = get(WG_URL, timeout=90)
+    except Exception as e: print(f"  WatchGuard indisponible ({e})"); return refs
+    for rows in html_tables(h):
+        if not rows or not rows[0][0] or rows[0][0][0].lower() != "product": continue
+        for c, _ in rows[1:]:
+            if len(c) < 3: continue
+            name, eos, eol = c[0], any_date(c[1], mdy=False), any_date(c[2], mdy=False)
+            if not eos and not eol: continue
+            repl = [x.strip() for x in re.split(r",", c[3])] if len(c) > 3 and not re.search(r"contact", c[3], re.I) else []
+            for mdl in re.findall(r"\b(XTM ?\d{2,4}[A-Z]?(?:-[A-Z]+)*|T\d{2,3}(?:-[A-Z0-9]+)*|M\d{3,4}(?:-[A-Z0-9]+)*|AP\d{3}[A-Z]?)\b", name, re.I):
+                m = mdl.upper().replace(" ", "")
+                k = m if m.startswith(("AP", "XTM")) else "FIREBOX" + m
+                r = blank(); r.update({"v": "WatchGuard", "f": (name if name.lower().startswith("watchguard") else "WatchGuard " + name)[:70], "eos": eos, "eol": eol, "repl": repl[:3], "url": WG_URL, "src": "watchguard"})
+                refs[k] = r
+    print(f"  -> {len(refs)} references")
+    return refs
+
+# ---------- Juniper : pages officielles par gamme (TSB, SKU, dates) + Junos OS ----------
+JNX = "https://support.juniper.net"
+def load_juniper():
+    refs = {}
+    try: idx = get(JNX + "/support/eol/", timeout=90)
+    except Exception as e: print(f"  Juniper indisponible ({e})"); return refs
+    series = sorted(set(re.findall(r"/support/eol/product/[a-z0-9_]+/", idx)))
+    for path in series:
+        try: h = get(JNX + path, timeout=60)
+        except Exception as e: print(f"  {path} : {e}"); continue
+        for rows in html_tables(h):
+            if not rows: continue
+            hd = [x.lower() for x in rows[0][0]]
+            if "sku description" not in hd or "end of support" not in hd: continue
+            iS, iO, iE = hd.index("sku description"), (hd.index("last order") if "last order" in hd else -1), hd.index("end of support")
+            iW = hd.index("last software version") if "last software version" in hd else -1
+            for c, raw in rows[1:]:
+                if len(c) <= iE or re.search(r"renam", c[0], re.I): continue
+                eol = any_date(c[iE]); eos = any_date(c[iO]) if iO >= 0 else ""
+                if not eol and not eos: continue
+                fam = re.sub(r"^TSB\d+\s*-\s*(End of Life Announcement:?\s*)?", "", c[0]).strip()
+                link = re.search(r'href="([^"]+)"', raw[0] or "")
+                url = link.group(1) if link else JNX + path
+                if url.startswith("/"): url = JNX + url
+                sw = c[iW] if iW >= 0 and c[iW].upper() not in ("N/A", "") else ""
+                for sku in re.split(r"[,\s]+", c[iS]):
+                    k = key(sku)
+                    if len(k) < 3 or not re.search(r"\d", k): continue
+                    r = blank(); r.update({"v": "Juniper", "f": "Juniper " + fam[:60], "eos": eos, "eol": eol, "sw": sw, "url": url, "src": "juniper"})
+                    refs[k] = r
+    print(f"  -> {len(refs)} references ({len(series)} gammes)")
+    return refs
+
+def load_junos():
+    try: h = get(JNX + "/support/eol/software/junos/", timeout=90)
+    except Exception as e: print(f"  Junos indisponible ({e})"); return None
+    rel = []
+    for rows in html_tables(h):
+        if not rows or [x.lower() for x in rows[0][0]][:1] != ["product"]: continue
+        for c, _ in rows[1:]:
+            m = re.search(r"(\d+\.\d+)", c[0] if c else "")
+            if not m or len(c) < 4: continue
+            rel.append({"v": m.group(1), "l": m.group(1), "rd": any_date(c[1]), "eoas": any_date(c[2]), "eol": any_date(c[3]),
+                        "eoes": "", "lts": "EEOL" in (c[4] if len(c) > 4 else ""), "last": "", "ld": ""})
+    return {"label": "Juniper Junos OS", "vendor": "Juniper", "url": JNX + "/support/eol/software/junos/", "rel": rel} if rel else None
+
+# ---------- Check Point : politique de cycle de vie (appliances + versions Gaia) ----------
+CP_URL = "https://www.checkpoint.com/fr/support-services/support-life-cycle-policy/"
+def load_checkpoint():
+    refs, gaia = {}, []
+    try: h = get(CP_URL, timeout=90)
+    except Exception as e: print(f"  Check Point indisponible ({e})"); return refs, None
+    for rows in html_tables(h):
+        if not rows: continue
+        hd = [x.lower() for x in rows[0][0]]
+        if hd and ("produit/modèle" in hd[0] or hd[0] == "produit") and any("fin de prise en charge" in x for x in hd):
+            iS = next((i for i, x in enumerate(hd) if x.startswith("fin de vente")), -1)
+            iE = next(i for i, x in enumerate(hd) if "fin de prise en charge" in x)
+            iR = next((i for i, x in enumerate(hd) if "successeur" in x and "disponibilit" not in x), -1)
+            for c, _ in rows[1:]:
+                if len(c) <= iE: continue
+                eos, eol = any_date(c[iS], mdy=False) if iS >= 0 else "", any_date(c[iE], mdy=False)
+                if not eos and not eol: continue
+                mdl = re.sub(r"(?i)\b(appliances?|châssis|chassis)\b", "", c[0]).strip()
+                k = "CHECKPOINT" + key(mdl)
+                r = blank(); r.update({"v": "Check Point", "f": "Check Point " + c[0][:50], "eos": eos, "eol": eol,
+                                        "repl": [c[iR]] if iR >= 0 and c[iR] and c[iR] not in ("-", "–") else [], "url": CP_URL, "src": "checkpoint"})
+                refs[k] = r
+        elif hd[:1] == ["version majeure"] and any("prise en charge" in x for x in hd) and not gaia:
+            iE = next(i for i, x in enumerate(hd) if "prise en charge" in x)
+            for c, _ in rows[1:]:
+                m = re.search(r"\b(R\d+(?:\.\d+)*)\b", c[0] if c else "")
+                if not m or len(c) <= iE: continue
+                gaia.append({"v": m.group(1), "l": m.group(1), "rd": any_date(c[1], mdy=False), "eoas": "", "eol": any_date(c[iE], mdy=False),
+                             "eoes": "", "lts": False, "last": "", "ld": ""})
+    print(f"  -> {len(refs)} appliances, {len(gaia)} versions Gaia")
+    return refs, ({"label": "Check Point Gaia", "vendor": "Check Point", "url": CP_URL, "rel": gaia} if gaia else None)
+
+# ---------- TP-Link Omada : liste officielle de fin de commercialisation (PDF) ----------
+OMADA_URL = "https://support.omadanetworks.com/fr/bulletin/132177/"
+def load_omada():
+    refs = {}
+    try:
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            import subprocess; subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "pypdf"], check=True)
+            from pypdf import PdfReader
+        page = get(OMADA_URL, timeout=90)
+        pdfs = [u for u in re.findall(r'href="(https://static\.tp-link\.com/[^"]+\.pdf)"', page)]
+        if not pdfs: print("  Omada : lien du PDF introuvable"); return refs
+    except Exception as e:
+        print(f"  Omada indisponible ({e})"); return refs
+    best = {}
+    for u in pdfs[:2]:
+        try: data = get(u.replace(" ", "%20"), timeout=120, binary=True)
+        except Exception as e: print(f"  Omada PDF : {e}"); continue
+        txt = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
+        txt = re.sub(r"-\n", "-", txt)
+        for m in re.finditer(r"^([A-Z][A-Za-z0-9+/().-]{2,40})\s+(\d+\.\d+)\s+(EU|UN|US|IN|UK|JP|AU|CA|BR|TW|KR|RU|SG)\s+(.+?)\s+(\d{1,2}/\d{1,2}/\d{4})\s+(\d{1,2}/\d{1,2}/\d{4})\s*$", txt, re.M):
+            mdl, ver, reg, desc, eos = m.group(1), m.group(2), m.group(3), m.group(4), any_date(m.group(6), mdy=False)
+            if reg not in ("EU", "UN") or not eos: continue
+            k = key(mdl); b = best.get(k)
+            if not b or eos > b["eos"]: best[k] = {"eos": eos, "desc": desc, "vers": set()}
+            best[k]["vers"].add(ver)
+    for k, b in best.items():
+        desc = b["desc"]
+        if re.search(r"(?i)adapter|power supply|mount|bracket|module|sfp|transceiver|antenna|injector|cable", desc): yrs = 0
+        else: yrs = 5 if re.search(r"(?i)campus", desc) else 3
+        y, mo, d = map(int, b["eos"].split("-"))
+        eol = f"{y + yrs:04d}-{mo:02d}-{min(d, last_day(y + yrs, mo)):02d}" if yrs else ""
+        r = blank(); r.update({"v": "TP-Link Omada", "f": f"{desc[:60]} (v{', '.join(sorted(b['vers']))})" + (f" · fin de support = fin de vente + {yrs} ans (politique TP-Link)" if yrs else ""),
+                               "eos": b["eos"], "eol": eol, "url": OMADA_URL, "src": "omada"})
+        refs[k] = r
+    print(f"  -> {len(refs)} references")
+    return refs
+
 def merge(base, overlay):
     """La source officielle gagne sur les dates ; on garde la famille/remplacant d'EOSL si l'officiel est vide."""
+    vend = lambda v: re.sub(r"[^a-z]", "", str(v or "").lower().split()[0]) if v else ""
     for k, o in overlay.items():
         b = base.get(k)
         o = dict(o)
+        if b and vend(b.get("v")) and vend(o.get("v")) and vend(b.get("v")) != vend(o.get("v")) and not vend(b.get("v")).startswith(vend(o.get("v"))) and not vend(o.get("v")).startswith(vend(b.get("v"))):
+            base[vend(o.get("v")).upper() + "-" + k] = o      # même nom chez deux constructeurs : on ne remplace pas
+            continue
         if b:
             if not o.get("f"): o["f"] = b.get("f", "")
             if not o.get("repl"): o["repl"] = b.get("repl", [])
             if not o.get("v"): o["v"] = b.get("v", "")
             if not o.get("url"): o["url"] = b.get("url", "")
+            if not o.get("sec"): o["sec"] = b.get("sec", "")
         base[k] = o
     return base
 
@@ -253,16 +464,23 @@ def main():
     print("Palo Alto ...");      pa = load_paloalto()
     print("Stormshield ...");    storm = load_stormshield()
     print("Extreme ...");        extreme = load_extreme()
+    print("OS / logiciels ...");  osd = load_os()
+    print("WatchGuard ...");      wg = load_watchguard()
+    print("Juniper ...");         jnx = load_juniper(); jos = load_junos()
+    print("Check Point ...");     cp, gaia = load_checkpoint()
+    print("TP-Link Omada ...");   om = load_omada()
+    if jos: osd["junos"] = jos
+    if gaia: osd["checkpoint-gaia"] = gaia
     # socle EOSL, puis sources officielles prioritaires
     refs = dict(eosl)
-    for ov in (extreme, forti, pa, storm):
+    for ov in (extreme, forti, pa, storm, wg, jnx, cp, om):
         merge(refs, ov)
-    counts = {"total": len(refs), "eosl": len(eosl), "fortinet": len(forti), "paloalto": len(pa), "stormshield": len(storm), "extreme": len(extreme)}
+    counts = {"total": len(refs), "eosl": len(eosl), "fortinet": len(forti), "paloalto": len(pa), "stormshield": len(storm), "extreme": len(extreme), "watchguard": len(wg), "juniper": len(jnx), "checkpoint": len(cp), "omada": len(om)}
     by_src = {}
     for r in refs.values(): by_src[r["src"]] = by_src.get(r["src"], 0) + 1
     out = {
         "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "counts": counts, "by_source": by_src, "refs": refs,
+        "counts": counts, "by_source": by_src, "os": osd, "refs": refs,
     }
     json.dump(out, open(OUT, "w"), ensure_ascii=False, separators=(",", ":"))
     sz = os.path.getsize(OUT) / 1e6
